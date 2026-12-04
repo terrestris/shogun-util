@@ -10,11 +10,17 @@ import LayerType from './enum/LayerType';
 
 export type DefaultRequestParams = Record<string, string | number | boolean>;
 
+export enum MAPBOXRENDERER {
+  OL = 'ol',
+  MAPLIBRE = 'maplibre'
+}
+
 export interface DefaultLayerSourceConfig {
   attribution?: string;
   layerNames: string;
   legendUrl?: string;
   matrixSet?: string;
+  projection?: OlProjectionLike;
   requestParams?: DefaultRequestParams;
   resolutions?: number[];
   tileOrigin?: [number, number];
@@ -28,7 +34,6 @@ export interface DefaultLayerSourceConfigWMTS
   extends Omit<DefaultLayerSourceConfig, 'layerNames' | 'tileOrigin' | 'tileSize' | 'resolutions' | 'matrixSet'> {
   format?: string;
   matrixSet: string;
-  projection?: OlProjectionLike;
   requestEncoding?: 'REST' | 'KVP';
   tileGrid: {
     origins: OlCoordinate[];
@@ -93,6 +98,7 @@ export interface DefaultLayerClientConfig {
   minResolution?: number;
   opacity?: number;
   propertyConfig?: DefaultLayerPropertyConfig[];
+  mapboxRenderer?: MAPBOXRENDERER;
   searchConfig?: SearchConfig;
   searchable?: boolean;
   styleUrl?: string;

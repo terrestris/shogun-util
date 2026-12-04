@@ -1,4 +1,9 @@
+import { MapLibreLayer } from '@geoblocks/ol-maplibre-layer';
+import type { MapOptions } from 'maplibre-gl';
+import OlMap from 'ol/Map';
+import OlView from 'ol/View';
 import OlFormatGeoJSON from 'ol/format/GeoJSON';
+import OlLayerGroup from 'ol/layer/Group';
 import OlLayerImage from 'ol/layer/Image';
 import OlLayerTile from 'ol/layer/Tile';
 import OlLayerVector from 'ol/layer/Vector';
@@ -16,13 +21,28 @@ import OlDragPan from 'ol/interaction/DragPan';
 import OlDoubleClickZoom from 'ol/interaction/DoubleClickZoom';
 import { getUid } from 'ol/util';
 import { defaults as DefaultInteractions } from 'ol/interaction/defaults'
+import { Projection as OlProjection } from 'ol/proj';
+import { apply as applyMapboxStyle } from 'ol-mapbox-style';
 import Logger from '@terrestris/base-util/dist/Logger';
 
 import Application, { DefaultLayerTree } from '../model/Application';
-import Layer from '../model/Layer';
+import Layer, { DefaultLayerSourceConfig, MAPBOXRENDERER } from '../model/Layer';
 import SHOGunAPIClient from '../service/SHOGunAPIClient';
 import SHOGunApplicationUtil from './SHOGunApplicationUtil';
 import { omit } from 'lodash';
+
+jest.mock('ol-mapbox-style', () => ({
+  apply: jest.fn()
+}));
+
+// Keep OpenLayers layer behavior without initializing MapLibre or WebGL in jsdom.
+// The wrapper exposes only an ESM import entry, which Jest's CJS resolver cannot load.
+jest.mock('@geoblocks/ol-maplibre-layer', () => {
+  const LayerClass = jest.requireActual('ol/layer/Layer').default;
+  return {
+    MapLibreLayer: class extends LayerClass {}
+  };
+}, { virtual: true });
 
 describe('SHOGunApplicationUtil', () => {
   let util: SHOGunApplicationUtil<Application, Layer>;
@@ -421,6 +441,263 @@ describe('SHOGunApplicationUtil', () => {
       expect(layer.get('shogunId')).toBe(myLayer.id);
       expect(layer.get('name')).toBe(myLayer.name);
       expect(layer.get('type')).toBe(myLayer.type);
+    });
+  });
+
+  describe('parseMapboxStyleLayer', () => {
+    const applyMapboxStyleMock = jest.mocked(applyMapboxStyle);
+    const createMapboxStyleLayer = (sourceConfig: Partial<DefaultLayerSourceConfig> = {}): Layer => ({
+      id: 42,
+      name: 'Mapbox style layer',
+      type: 'MAPBOXSTYLE',
+      clientConfig: {
+        mapboxRenderer: MAPBOXRENDERER.OL,
+        minResolution: 1,
+        maxResolution: 1000,
+        opacity: 0.5
+      },
+      sourceConfig: {
+        url: 'https://example.com/style.json',
+        layerNames: '',
+        ...sourceConfig
+      }
+    });
+
+    beforeEach(() => {
+      applyMapboxStyleMock.mockReset();
+    });
+
+    it.each([
+      'EPSG:3857',
+      new OlProjection({ code: 'EPSG:3857', units: 'm' })
+    ])('selects MapLibre automatically for map projection %p', async projection => {
+      const config = createMapboxStyleLayer();
+      delete config.clientConfig!.mapboxRenderer;
+
+      const layer = await util.parseLayer(config, projection);
+
+      expect(layer).toBeInstanceOf(MapLibreLayer);
+      expect(applyMapboxStyleMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'EPSG:4326',
+      new OlProjection({ code: 'EPSG:4326', units: 'degrees' })
+    ])('selects OpenLayers automatically for map projection %p', async projection => {
+      const config = createMapboxStyleLayer();
+      delete config.clientConfig!.mapboxRenderer;
+
+      const layer = await util.parseLayer(config, projection);
+
+      expect(layer).toBeInstanceOf(OlLayerGroup);
+      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([undefined, 'EPSG:3857', 'EPSG:4326'])(
+      'honors the explicit OpenLayers renderer with map projection %p', async projection => {
+        const layer = await util.parseLayer(createMapboxStyleLayer(), projection);
+
+        expect(layer).toBeInstanceOf(OlLayerGroup);
+        expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([undefined, 'EPSG:3857', 'EPSG:4326'])(
+      'honors the explicit MapLibre renderer with map projection %p', async projection => {
+        const config = createMapboxStyleLayer();
+        config.clientConfig!.mapboxRenderer = MAPBOXRENDERER.MAPLIBRE;
+
+        const layer = await util.parseLayer(config, projection);
+
+        expect(layer).toBeInstanceOf(MapLibreLayer);
+        expect(applyMapboxStyleMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects when neither a renderer nor a map projection is configured', async () => {
+      const config = createMapboxStyleLayer();
+      delete config.clientConfig!.mapboxRenderer;
+
+      await expect(util.parseLayer(config)).rejects.toBeInstanceOf(Error);
+    });
+
+    it('rejects an unsupported renderer', async () => {
+      const config = createMapboxStyleLayer();
+      config.clientConfig!.mapboxRenderer = 'unsupported' as MAPBOXRENDERER;
+
+      await expect(util.parseLayer(config, 'EPSG:3857')).rejects.toBeInstanceOf(Error);
+    });
+
+    describe('MapLibre layer configuration', () => {
+      it('preserves the style URL, request transformer and layer properties', () => {
+        const config = createMapboxStyleLayer();
+        const layer = util.createMapLibreMapboxStyleLayer(config);
+
+        expect(layer.get('mapLibreOptions')).toEqual({
+          style: config.sourceConfig.url,
+          transformRequest: expect.any(Function)
+        });
+        expect(layer.getMinResolution()).toBe(1);
+        expect(layer.getMaxResolution()).toBe(1000);
+        expect(layer.getOpacity()).toBe(0.5);
+        expect(layer.get('shogunId')).toBe(config.id);
+        expect(layer.get('name')).toBe(config.name);
+        expect(layer.get('type')).toBe(config.type);
+      });
+
+      it.each([
+        'EPSG:3857',
+        new OlProjection({ code: 'EPSG:3857', units: 'm' })
+      ])('uses the configured source projection %p', projection => {
+        const layer = util.createMapLibreMapboxStyleLayer(createMapboxStyleLayer({ projection }));
+
+        expect(layer.getSource()?.getProjection()?.getCode()).toBe('EPSG:3857');
+      });
+
+      it.each([undefined, false, true])('transforms requests with useBearerToken=%p', useBearerToken => {
+        const client = new SHOGunAPIClient();
+        const keycloak = { token: 'test-token' } as NonNullable<ReturnType<typeof client.getKeycloak>>;
+        jest.spyOn(client, 'getKeycloak').mockReturnValue(keycloak);
+        const authenticatedUtil = new SHOGunApplicationUtil<Application, Layer>({ client });
+        const layer = authenticatedUtil.createMapLibreMapboxStyleLayer(createMapboxStyleLayer({ useBearerToken }));
+        const options = layer.get('mapLibreOptions') as MapOptions;
+        const url = 'https://example.com/tiles/0/0/0.pbf';
+
+        expect(options.transformRequest!(url)).toEqual({
+          url,
+          headers: useBearerToken ? { Authorization: 'Bearer test-token' } : {}
+        });
+      });
+
+      it('returns empty headers when bearer authentication has no token', () => {
+        const layer = util.createMapLibreMapboxStyleLayer(createMapboxStyleLayer({ useBearerToken: true }));
+        const options = layer.get('mapLibreOptions') as MapOptions;
+        const url = 'https://example.com/style.json';
+
+        expect(options.transformRequest!(url)).toEqual({ url, headers: {} });
+      });
+
+      it('leaves the zoom unchanged when the layer has no map', () => {
+        const layer = util.createMapLibreMapboxStyleLayer(createMapboxStyleLayer());
+        const translateZoom = layer.get('translateZoom') as (zoom: number) => number;
+
+        expect(translateZoom(4.5)).toBe(4.5);
+      });
+
+      it.each([0, 1, 1.5, 2])('translates custom view zoom %p to the Mercator pyramid', zoom => {
+        const layer = util.createMapLibreMapboxStyleLayer(createMapboxStyleLayer());
+        const view = new OlView({
+          projection: 'EPSG:3857',
+          resolutions: [1000, 400, 100]
+        });
+        const map = new OlMap({ view });
+        const mapSpy = jest.spyOn(layer, 'getMapInternal').mockReturnValue(map);
+        const translateZoom = layer.get('translateZoom') as (zoom: number) => number;
+
+        try {
+          const translatedZoom = translateZoom(zoom);
+          // translateZoom returns OL's 256-pixel zoom; the wrapper applies the -1 offset.
+          expect(156543.03392804097 / Math.pow(2, translatedZoom))
+            .toBeCloseTo(view.getResolutionForZoom(zoom));
+        } finally {
+          mapSpy.mockRestore();
+          map.dispose();
+        }
+      });
+
+      it('preserves zoom levels for a standard Mercator view', () => {
+        const layer = util.createMapLibreMapboxStyleLayer(createMapboxStyleLayer());
+        const map = new OlMap({ view: new OlView({ projection: 'EPSG:3857' }) });
+        const mapSpy = jest.spyOn(layer, 'getMapInternal').mockReturnValue(map);
+        const translateZoom = layer.get('translateZoom') as (zoom: number) => number;
+
+        try {
+          expect(translateZoom(5.5)).toBeCloseTo(5.5);
+        } finally {
+          mapSpy.mockRestore();
+          map.dispose();
+        }
+      });
+    });
+
+    it.each([
+      undefined,
+      'EPSG:4326',
+      new OlProjection({ code: 'EPSG:4326', units: 'degrees' })
+    ])('omits the source projection even if the map projection is %p', async mapProjection => {
+      const config = createMapboxStyleLayer();
+
+      const layer = await util.parseLayer(config, mapProjection);
+
+      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
+      expect(applyMapboxStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
+        transformRequest: expect.any(Function)
+      });
+      expect(applyMapboxStyleMock.mock.calls[0][2]).not.toHaveProperty('projection');
+    });
+
+    it.each([
+      'EPSG:3857',
+      new OlProjection({ code: 'EPSG:3857', units: 'm' })
+    ])('uses the configured source projection %p instead of the map projection', async projection => {
+      const config = createMapboxStyleLayer({ projection });
+
+      const layer = await util.parseLayer(config, 'EPSG:4326');
+
+      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
+      expect(applyMapboxStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
+        projection: 'EPSG:3857',
+        transformRequest: expect.any(Function)
+      });
+    });
+
+    it.each([
+      undefined,
+      []
+    ])('omits resolutions when configured as %p', async resolutions => {
+      await util.parseMapboxStyleLayer(createMapboxStyleLayer({ resolutions }));
+
+      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
+      expect(applyMapboxStyleMock.mock.calls[0][2]).not.toHaveProperty('resolutions');
+    });
+
+    it('passes non-empty resolutions together with the configured source projection', async () => {
+      const resolutions = [256, 128, 64];
+      const config = createMapboxStyleLayer({ projection: 'EPSG:3857', resolutions });
+
+      const layer = await util.parseLayer(config, 'EPSG:4326');
+
+      expect(applyMapboxStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
+        projection: 'EPSG:3857',
+        resolutions,
+        transformRequest: expect.any(Function)
+      });
+      expect(layer).toBeInstanceOf(OlLayerGroup);
+      expect(layer!.getMinResolution()).toBe(1);
+      expect(layer!.getMaxResolution()).toBe(1000);
+      expect(layer!.getOpacity()).toBe(0.5);
+      expect(layer!.get('shogunId')).toBe(config.id);
+      expect(layer!.get('name')).toBe(config.name);
+      expect(layer!.get('type')).toBe(config.type);
+    });
+
+    it('logs a failed style application and still returns the layer group', async () => {
+      const error = new Error('Style could not be loaded');
+      applyMapboxStyleMock.mockRejectedValueOnce(error);
+      const loggerError = jest.spyOn(Logger, 'error').mockImplementation(() => {});
+
+      try {
+        const config = createMapboxStyleLayer();
+        const layer = await util.parseMapboxStyleLayer(config);
+
+        expect(loggerError).toHaveBeenCalled();
+        expect(layer).toBeInstanceOf(OlLayerGroup);
+        expect(layer.get('shogunId')).toBe(config.id);
+        expect(layer.get('name')).toBe(config.name);
+        expect(layer.get('type')).toBe(config.type);
+      } finally {
+        loggerError.mockRestore();
+      }
     });
   });
 
