@@ -1,3 +1,15 @@
+# [10.14.0](https://github.com/terrestris/shogun-util/compare/v10.13.2...v10.14.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* address review comments ([f6746b9](https://github.com/terrestris/shogun-util/commit/f6746b9320a15144e228458a2cfc5fb6fe1f1f34))
+
+
+### Features
+
+* add support to render mapbox vector tiles via maplibre ([5ccc2d9](https://github.com/terrestris/shogun-util/commit/5ccc2d921ec3b3c46fd8fef30e82a35c45143a0d))
+
 ## [10.13.2](https://github.com/terrestris/shogun-util/compare/v10.13.1...v10.13.2) (2026-11-17)
 
 
