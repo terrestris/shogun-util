@@ -1,3 +1,4 @@
+import { MapLibreLayer } from '@geoblocks/ol-maplibre-layer';
 import _isNil from 'lodash/isNil';
 import _uniqueBy from 'lodash/uniqBy';
 import OlCollection from 'ol/Collection';
@@ -39,6 +40,7 @@ import {
 } from 'ol/proj';
 import { Units } from 'ol/proj/Units';
 import OlImageWMS, { Options as OlImageWMSOptions } from 'ol/source/ImageWMS';
+import OlSource from 'ol/source/Source';
 import OlTileWMS, { Options as OlTileWMSOptions } from 'ol/source/TileWMS';
 import OlSourceVector from 'ol/source/Vector';
 import OlSourceVectorTile from 'ol/source/VectorTile';
@@ -60,7 +62,7 @@ import { defaultProj4CrsDefinitions, ProjectionUtil } from '@terrestris/ol-util/
 
 import { allLayersByIds } from '../graphqlqueries/Layers';
 import Application, { DefaultLayerTree, MapInteraction } from '../model/Application';
-import Layer, { DefaultLayerSourceConfigWMTS } from '../model/Layer';
+import Layer, { DefaultLayerSourceConfigWMTS, MAPBOXRENDERER } from '../model/Layer';
 import { getBearerTokenHeader } from '../security/getBearerTokenHeader';
 import SHOGunAPIClient from '../service/SHOGunAPIClient';
 
@@ -320,7 +322,7 @@ class SHOGunApplicationUtil<
     }
 
     Logger.error(`Unsupported layer type ${layer.type} given. Currently only WMS, TILEWMS, WMTS, ` +
-             'WFS, WMSTIME, XYZ and MAPBOXSTYLE are supported.');
+             'WFS, WMSTIME, XYZ, MVT and MAPBOXSTYLE are supported.');
 
   }
 
@@ -437,7 +439,7 @@ class SHOGunApplicationUtil<
       url,
       layerNames,
       matrixSet,
-      wmtsDimensions
+      wmtsDimensions,
     } = layer.sourceConfig || {};
 
     const {
@@ -840,9 +842,38 @@ class SHOGunApplicationUtil<
 
   async parseMapboxStyleLayer(layer: S, projection?: OlProjectionLike) {
     const {
+      mapboxRenderer
+    } = layer.clientConfig || {};
+
+    switch (mapboxRenderer) {
+      case MAPBOXRENDERER.OL:
+        return await this.createOlMapboxStyleLayer(layer);
+      case MAPBOXRENDERER.MAPLIBRE:
+        return this.createMapLibreMapboxStyleLayer(layer);
+      case undefined:
+        if (projection) {
+          const p = (projection instanceof OlProjection) ? projection.getCode() : projection;
+          if (p === 'EPSG:3857') {
+            return this.createMapLibreMapboxStyleLayer(layer);
+          } else {
+            return await this.createOlMapboxStyleLayer(layer);
+          }
+        }
+        throw new Error('No renderer and map projection for Mapbox Layer, aborting');
+      default:
+        throw new Error('Unknown Mapbox renderer specified, aborting');
+    }
+  }
+
+  private async createOlMapboxStyleLayer(layer: S) {
+    const {
       url,
       useBearerToken,
-      resolutions
+      resolutions,
+      // projection: if provided, it must exist at the source server side.
+      // projection: if not provided, openlayers handles reprojections from
+      // 3857 (default if not specified) to map projection itself
+      projection
     } = layer.sourceConfig || {};
 
     const {
@@ -851,35 +882,98 @@ class SHOGunApplicationUtil<
       opacity,
     } = layer.clientConfig || {};
 
-    const mapBoxLayerGroup = new OlLayerGroup({
+    const mapboxLayerGroup = new OlLayerGroup({
       minResolution,
       maxResolution,
       opacity
     });
 
     try {
-      await applyMapboxStyle(
-        mapBoxLayerGroup,
-        url,
-        {
-          projection: (projection instanceof OlProjection) ? projection.getCode() : projection,
-          resolutions: resolutions,
-          transformRequest: (resourceUrl) => {
-            return new Request(resourceUrl, {
-              headers: useBearerToken ? {
-                ...getBearerTokenHeader(this.client?.getKeycloak())
-              } : {}
-            });
-          }
+      const options: any = {
+        transformRequest: (resourceUrl: string) => {
+          return new Request(resourceUrl, {
+            headers: useBearerToken ? {
+              ...getBearerTokenHeader(this.client?.getKeycloak())
+            } : {}
+          });
         }
+      };
+      if (projection) {
+        options.projection = (projection instanceof OlProjection) ?
+          projection.getCode() : projection;
+      }
+      if (resolutions && resolutions.length > 0) {
+        options.resolutions = resolutions;
+      }
+      await applyMapboxStyle(
+        mapboxLayerGroup,
+        url,
+        options
       );
     } catch (e) {
-      Logger.error(`Could apply mapbox style to OlLayerGroup: ${e}`);
+      Logger.error(`Could not create Vector layer for Mapbox style: ${e}`);
+    }
+    this.setLayerProperties(mapboxLayerGroup, layer);
+    return mapboxLayerGroup;
+  }
+
+  createMapLibreMapboxStyleLayer(layer: S) {
+    const {
+      url,
+      useBearerToken,
+      projection
+    } = layer.sourceConfig || {};
+
+    const {
+      minResolution,
+      maxResolution,
+      opacity,
+    } = layer.clientConfig || {};
+
+    const maplibreLayer = new MapLibreLayer({
+      minResolution,
+      maxResolution,
+      opacity,
+      mapLibreOptions: {
+        style: url,
+        transformRequest: resourceUrl => ({
+          url: resourceUrl,
+          headers: useBearerToken
+            ? getBearerTokenHeader(this.client?.getKeycloak())
+            : {}
+        })
+      },
+      source: new OlSource({
+        attributions: [],
+        projection: '',
+      }),
+      translateZoom: (zoom: number): number => {
+        const view = maplibreLayer.getMapInternal()?.getView();
+        if (!view) {
+          return zoom;
+        }
+        const resolution = view.getResolutionForZoom(zoom);
+        return Math.log2(156543.03392804097 / resolution);
+      },
+    });
+
+    try {
+      if (projection) {
+        const proJsource = new OlSource({
+          attributions: [],
+          projection: (projection instanceof OlProjection) ?
+            projection.getCode() : projection
+        });
+        maplibreLayer.setSource(proJsource);
+
+      }
+    } catch (e) {
+      Logger.error(`Could not create Maplibre layer for mapbox style: ${e}`);
     }
 
-    this.setLayerProperties(mapBoxLayerGroup, layer);
+    this.setLayerProperties(maplibreLayer, layer);
 
-    return mapBoxLayerGroup;
+    return maplibreLayer;
   }
 
   getMapScales(resolutions: number[], projUnit: Units = 'm'): number[] {
