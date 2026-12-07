@@ -17,6 +17,7 @@ export enum MAPBOXRENDERER {
 
 export interface DefaultLayerSourceConfig {
   attribution?: string;
+  crossOrigin?: string;
   layerNames: string;
   legendUrl?: string;
   matrixSet?: string;
