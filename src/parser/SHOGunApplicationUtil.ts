@@ -52,7 +52,7 @@ import OlTileGridWMTS from 'ol/tilegrid/WMTS';
 import OlTileState from 'ol/TileState';
 import OlView, { ViewOptions as OlViewOptions } from 'ol/View';
 
-import { apply as applyMapboxStyle } from 'ol-mapbox-style';
+import { applyStyle } from 'ol-mapbox-style';
 
 import Logger from '@terrestris/base-util/dist/Logger';
 import { UrlUtil } from '@terrestris/base-util/dist/UrlUtil/UrlUtil';
@@ -882,7 +882,8 @@ class SHOGunApplicationUtil<
       opacity,
     } = layer.clientConfig || {};
 
-    const mapboxLayerGroup = new OlLayerGroup({
+    const olMapboxLayer = new OlVectorTileLayer({
+      declutter: true,
       minResolution,
       maxResolution,
       opacity
@@ -905,16 +906,16 @@ class SHOGunApplicationUtil<
       if (resolutions && resolutions.length > 0) {
         options.resolutions = resolutions;
       }
-      await applyMapboxStyle(
-        mapboxLayerGroup,
+      await applyStyle(
+        olMapboxLayer,
         url,
         options
       );
     } catch (e) {
       Logger.error(`Could not create Vector layer for Mapbox style: ${e}`);
     }
-    this.setLayerProperties(mapboxLayerGroup, layer);
-    return mapboxLayerGroup;
+    this.setLayerProperties(olMapboxLayer, layer);
+    return olMapboxLayer;
   }
 
   createMapLibreMapboxStyleLayer(layer: S) {

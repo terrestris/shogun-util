@@ -7,6 +7,7 @@ import OlLayerGroup from 'ol/layer/Group';
 import OlLayerImage from 'ol/layer/Image';
 import OlLayerTile from 'ol/layer/Tile';
 import OlLayerVector from 'ol/layer/Vector';
+import OlVectorTileLayer from 'ol/layer/VectorTile';
 import { bbox as olStrategyBbox } from 'ol/loadingstrategy';
 import OlSourceImageWMS from 'ol/source/ImageWMS';
 import OlSourceTileWMS from 'ol/source/TileWMS';
@@ -22,7 +23,7 @@ import OlDoubleClickZoom from 'ol/interaction/DoubleClickZoom';
 import { getUid } from 'ol/util';
 import { defaults as DefaultInteractions } from 'ol/interaction/defaults'
 import { Projection as OlProjection } from 'ol/proj';
-import { apply as applyMapboxStyle } from 'ol-mapbox-style';
+import { applyStyle } from 'ol-mapbox-style';
 import Logger from '@terrestris/base-util/dist/Logger';
 
 import Application, { DefaultLayerTree } from '../model/Application';
@@ -32,7 +33,7 @@ import SHOGunApplicationUtil from './SHOGunApplicationUtil';
 import { omit } from 'lodash';
 
 jest.mock('ol-mapbox-style', () => ({
-  apply: jest.fn()
+  applyStyle: jest.fn()
 }));
 
 // Keep OpenLayers layer behavior without initializing MapLibre or WebGL in jsdom.
@@ -445,7 +446,7 @@ describe('SHOGunApplicationUtil', () => {
   });
 
   describe('parseMapboxStyleLayer', () => {
-    const applyMapboxStyleMock = jest.mocked(applyMapboxStyle);
+    const applyStyleMock = jest.mocked(applyStyle);
     const createMapboxStyleLayer = (sourceConfig: Partial<DefaultLayerSourceConfig> = {}): Layer => ({
       id: 42,
       name: 'Mapbox style layer',
@@ -464,7 +465,7 @@ describe('SHOGunApplicationUtil', () => {
     });
 
     beforeEach(() => {
-      applyMapboxStyleMock.mockReset();
+      applyStyleMock.mockReset();
     });
 
     it.each([
@@ -477,7 +478,7 @@ describe('SHOGunApplicationUtil', () => {
       const layer = await util.parseLayer(config, projection);
 
       expect(layer).toBeInstanceOf(MapLibreLayer);
-      expect(applyMapboxStyleMock).not.toHaveBeenCalled();
+      expect(applyStyleMock).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -489,16 +490,16 @@ describe('SHOGunApplicationUtil', () => {
 
       const layer = await util.parseLayer(config, projection);
 
-      expect(layer).toBeInstanceOf(OlLayerGroup);
-      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
+      expect(layer).toBeInstanceOf(OlVectorTileLayer);
+      expect(applyStyleMock).toHaveBeenCalledTimes(1);
     });
 
     it.each([undefined, 'EPSG:3857', 'EPSG:4326'])(
       'honors the explicit OpenLayers renderer with map projection %p', async projection => {
         const layer = await util.parseLayer(createMapboxStyleLayer(), projection);
 
-        expect(layer).toBeInstanceOf(OlLayerGroup);
-        expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
+        expect(layer).toBeInstanceOf(OlVectorTileLayer);
+        expect(applyStyleMock).toHaveBeenCalledTimes(1);
       }
     );
 
@@ -510,7 +511,7 @@ describe('SHOGunApplicationUtil', () => {
         const layer = await util.parseLayer(config, projection);
 
         expect(layer).toBeInstanceOf(MapLibreLayer);
-        expect(applyMapboxStyleMock).not.toHaveBeenCalled();
+        expect(applyStyleMock).not.toHaveBeenCalled();
       }
     );
 
@@ -629,11 +630,11 @@ describe('SHOGunApplicationUtil', () => {
 
       const layer = await util.parseLayer(config, mapProjection);
 
-      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
-      expect(applyMapboxStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
+      expect(applyStyleMock).toHaveBeenCalledTimes(1);
+      expect(applyStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
         transformRequest: expect.any(Function)
       });
-      expect(applyMapboxStyleMock.mock.calls[0][2]).not.toHaveProperty('projection');
+      expect(applyStyleMock.mock.calls[0][2]).not.toHaveProperty('projection');
     });
 
     it.each([
@@ -644,8 +645,8 @@ describe('SHOGunApplicationUtil', () => {
 
       const layer = await util.parseLayer(config, 'EPSG:4326');
 
-      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
-      expect(applyMapboxStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
+      expect(applyStyleMock).toHaveBeenCalledTimes(1);
+      expect(applyStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
         projection: 'EPSG:3857',
         transformRequest: expect.any(Function)
       });
@@ -657,8 +658,33 @@ describe('SHOGunApplicationUtil', () => {
     ])('omits resolutions when configured as %p', async resolutions => {
       await util.parseMapboxStyleLayer(createMapboxStyleLayer({ resolutions }));
 
-      expect(applyMapboxStyleMock).toHaveBeenCalledTimes(1);
-      expect(applyMapboxStyleMock.mock.calls[0][2]).not.toHaveProperty('resolutions');
+      expect(applyStyleMock).toHaveBeenCalledTimes(1);
+      expect(applyStyleMock.mock.calls[0][2]).not.toHaveProperty('resolutions');
+    });
+
+    it('keeps a styled layer as a single leaf in the layer tree', async () => {
+      const config = createMapboxStyleLayer();
+      const application: Application = {
+        layerTree: {
+          title: 'ROOT',
+          checked: true,
+          layerId: 0,
+          children: [{
+            title: config.name!,
+            checked: true,
+            layerId: config.id!,
+            children: []
+          }]
+        }
+      };
+
+      const tree = await util.parseLayerTreeNodes(application, [config]);
+      const layers = tree.getLayers().getArray();
+
+      expect(layers).toHaveLength(1);
+      expect(layers[0]).toBeInstanceOf(OlVectorTileLayer);
+      expect(layers[0]).not.toBeInstanceOf(OlLayerGroup);
+      expect(applyStyleMock.mock.calls[0][0]).toBe(layers[0]);
     });
 
     it('passes non-empty resolutions together with the configured source projection', async () => {
@@ -667,12 +693,14 @@ describe('SHOGunApplicationUtil', () => {
 
       const layer = await util.parseLayer(config, 'EPSG:4326');
 
-      expect(applyMapboxStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
+      expect(applyStyleMock).toHaveBeenCalledWith(layer, config.sourceConfig.url, {
         projection: 'EPSG:3857',
         resolutions,
         transformRequest: expect.any(Function)
       });
-      expect(layer).toBeInstanceOf(OlLayerGroup);
+      expect(layer).toBeInstanceOf(OlVectorTileLayer);
+      expect(layer).not.toBeInstanceOf(OlLayerGroup);
+      expect((layer as OlVectorTileLayer).getDeclutter()).toBeTruthy();
       expect(layer!.getMinResolution()).toBe(1);
       expect(layer!.getMaxResolution()).toBe(1000);
       expect(layer!.getOpacity()).toBe(0.5);
@@ -681,9 +709,9 @@ describe('SHOGunApplicationUtil', () => {
       expect(layer!.get('type')).toBe(config.type);
     });
 
-    it('logs a failed style application and still returns the layer group', async () => {
+    it('logs a failed style application and still returns a single vector-tile layer', async () => {
       const error = new Error('Style could not be loaded');
-      applyMapboxStyleMock.mockRejectedValueOnce(error);
+      applyStyleMock.mockRejectedValueOnce(error);
       const loggerError = jest.spyOn(Logger, 'error').mockImplementation(() => {});
 
       try {
@@ -691,7 +719,7 @@ describe('SHOGunApplicationUtil', () => {
         const layer = await util.parseMapboxStyleLayer(config);
 
         expect(loggerError).toHaveBeenCalled();
-        expect(layer).toBeInstanceOf(OlLayerGroup);
+        expect(layer).toBeInstanceOf(OlVectorTileLayer);
         expect(layer.get('shogunId')).toBe(config.id);
         expect(layer.get('name')).toBe(config.name);
         expect(layer.get('type')).toBe(config.type);
