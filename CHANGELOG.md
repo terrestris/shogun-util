@@ -1,3 +1,10 @@
+## [10.14.1](https://github.com/terrestris/shogun-util/compare/v10.14.0...v10.14.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* draw ol-mapbox-style layers as single layer instead of group ([ef257fb](https://github.com/terrestris/shogun-util/commit/ef257fb90de494776ec4d608de5828d0a1f53192))
+
 # [10.14.0](https://github.com/terrestris/shogun-util/compare/v10.13.2...v10.14.0) (2026-12-04)
 
 
