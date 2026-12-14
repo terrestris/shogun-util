@@ -41,7 +41,7 @@
     "lodash": "^4.18.1"
   },
   "devDependencies": {
-    "@babel/core": "7.29.17",
+    "@babel/core": "7.29.19",
     "@babel/preset-env": "7.29.17",
     "@babel/preset-typescript": "7.29.17",
     "@commitlint/cli": "21.3.0",
